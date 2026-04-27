@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routes import interview, resume
+from app.routes import interview, resume, auth
+from app.core.database import connect_db, close_db
 import logging
 import os
 from dotenv import load_dotenv
@@ -32,13 +33,17 @@ app.add_middleware(
 )
 
 # Include routers
+app.include_router(auth.router)
 app.include_router(interview.router)
 app.include_router(resume.router)
 
 
 @app.on_event("startup")
 async def startup_event():
-    """Check API keys on startup"""
+    """Initialize database and check API keys on startup"""
+    # Connect to database
+    await connect_db()
+    
     gemini_api_key = os.getenv("GEMINI_API_KEY")
     openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
     
@@ -62,6 +67,12 @@ async def startup_event():
             logger.warning(msg)
         else:
             logger.info(msg)
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Close database connection on shutdown"""
+    await close_db()
 
 
 @app.get("/health")

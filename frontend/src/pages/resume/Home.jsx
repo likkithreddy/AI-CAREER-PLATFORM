@@ -8,7 +8,7 @@ const Home = () => {
       <div className="absolute w-[600px] h-[600px] bg-indigo-600/20 blur-[150px] rounded-full -top-40 -left-40"></div>
       <div className="absolute w-[500px] h-[500px] bg-purple-600/20 blur-[150px] rounded-full bottom-0 right-0"></div>
 
-      {/* Top Navigation */}
+      {/* Top Navigation
       <header className="flex justify-between items-center px-12 py-6 relative z-10">
         <h1 className="text-2xl font-bold bg-gradient-to-r from-indigo-400 to-purple-400 bg-clip-text text-transparent">
           AI Career Platform
@@ -22,7 +22,7 @@ const Home = () => {
             Launch App
           </Link>
         </div>
-      </header>
+      </header> */}
 
       {/* Hero Section */}
       <section className="flex flex-col items-center justify-center text-center px-6 relative z-10 mt-20">
