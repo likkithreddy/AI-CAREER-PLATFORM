@@ -1,6 +1,27 @@
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field
 from datetime import datetime
+from bson import ObjectId
+
+
+# ==================== MONGODB MODELS ====================
+
+class PyObjectId(ObjectId):
+    """Custom type for MongoDB ObjectId."""
+    @classmethod
+    def __get_validators__(cls):
+        yield cls.validate
+
+    @classmethod
+    def validate(cls, v):
+        if isinstance(v, ObjectId):
+            return v
+        if isinstance(v, str):
+            return ObjectId(v)
+        raise ValueError(f"Invalid ObjectId: {v}")
+
+    def __repr__(self):
+        return f"ObjectId('{self}')"
 
 
 # ==================== INTERVIEW MODELS ====================
@@ -64,6 +85,7 @@ class StartRoleRequest(BaseModel):
     role: str
     mode: str = "text"
     max_questions: Optional[int] = 6
+    user_id: Optional[str] = None
 
 
 class StartResumeRequest(BaseModel):
@@ -147,3 +169,98 @@ class UploadResumeResponse(BaseModel):
     """Response for resume upload."""
     filename: str
     extracted_data: Dict[str, Any]
+
+
+# ==================== MONGODB STORED MODELS ====================
+
+class StoredResume(BaseModel):
+    """Resume stored in MongoDB."""
+    id: Optional[PyObjectId] = Field(None, alias="_id")
+    user_id: Optional[str] = None
+    filename: str
+    original_filename: str
+    file_path: Optional[str] = None
+    extracted_text: str
+    extracted_data: Dict[str, Any] = Field(default_factory=dict)
+    skills: List[str] = Field(default_factory=list)
+    categories: Dict[str, List[str]] = Field(default_factory=dict)
+    uploaded_at: datetime = Field(default_factory=datetime.utcnow)
+    
+    class Config:
+        populate_by_name = True
+        arbitrary_types_allowed = True
+
+
+class StoredJobDescription(BaseModel):
+    """Job description stored in MongoDB."""
+    id: Optional[PyObjectId] = Field(None, alias="_id")
+    user_id: Optional[str] = None
+    title: str
+    company: str
+    description_text: str
+    file_path: Optional[str] = None
+    skills: List[str] = Field(default_factory=list)
+    categories: Dict[str, List[str]] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    
+    class Config:
+        populate_by_name = True
+        arbitrary_types_allowed = True
+
+
+class StoredAnalysisResult(BaseModel):
+    """Analysis result stored in MongoDB."""
+    id: Optional[PyObjectId] = Field(None, alias="_id")
+    user_id: Optional[str] = None
+    resume_id: Optional[PyObjectId] = None
+    jd_id: Optional[PyObjectId] = None
+    resume_filename: str
+    jd_title: str
+    resume_skills: List[str] = Field(default_factory=list)
+    jd_skills: List[str] = Field(default_factory=list)
+    matched_skills: List[str] = Field(default_factory=list)
+    missing_skills: List[str] = Field(default_factory=list)
+    critical_missing: List[str] = Field(default_factory=list)
+    moderate_missing: List[str] = Field(default_factory=list)
+    optional_missing: List[str] = Field(default_factory=list)
+    score_breakdown: Dict[str, float] = Field(default_factory=dict)
+    final_readiness_score: float = 0.0
+    learning_plan: List[Dict[str, Any]] = Field(default_factory=list)
+    explanation: str = ""
+    score_simulation: List[Dict[str, Any]] = Field(default_factory=list)
+    analyzed_at: datetime = Field(default_factory=datetime.utcnow)
+    
+    class Config:
+        populate_by_name = True
+        arbitrary_types_allowed = True
+
+
+class StoredInterviewSession(BaseModel):
+    """Interview session stored in MongoDB."""
+    id: Optional[PyObjectId] = Field(None, alias="_id")
+    user_id: Optional[str] = None
+    session_id: str
+    interview_type: str
+    role: Optional[str] = None
+    resume_id: Optional[PyObjectId] = None
+    mode: str = "text"
+    resume_filename: Optional[str] = None
+    resume_summary: str = "NA"
+    extracted_text: str = ""
+    current_question: str = ""
+    current_stage: str = "intro"
+    questions_asked: int = 0
+    max_questions: int = 6
+    transcript: List[Dict[str, Any]] = Field(default_factory=list)
+    topics_covered: List[str] = Field(default_factory=list)
+    last_answer: str = ""
+    last_question_type: str = ""
+    status: str = "in_progress"
+    is_finished: bool = False
+    final_report: Optional[Dict[str, Any]] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    completed_at: Optional[datetime] = None
+    
+    class Config:
+        populate_by_name = True
+        arbitrary_types_allowed = True

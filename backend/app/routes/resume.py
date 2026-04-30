@@ -6,6 +6,7 @@ from app.models.schemas import (
     AnalysisResult,
     UploadResumeResponse,
 )
+from app.services.storage_service import StorageService
 
 # Import all the resume analysis functions
 from app.services.resume.parser import extract_resume_data, extract_text_from_pdf, extract_text_from_docx, extract_sections, normalize_with_onet, categorize_skills
@@ -38,7 +39,8 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 async def analyze(
     resume: UploadFile = File(...),
     job_description_file: UploadFile = File(None),
-    job_description_text: str = Form(None)
+    job_description_text: str = Form(None),
+    user_id: str = Form(None)
 ):
     """Analyze resume against job description and return matching scores and recommendations."""
     
@@ -57,8 +59,23 @@ async def analyze(
             resume_data["sections"]["experience"]
         )
 
+        # Store resume in MongoDB
+        resume_id = await StorageService.store_resume(
+            filename=f"resume_{user_id}_{resume.filename}" if user_id else resume.filename,
+            original_filename=resume.filename,
+            extracted_text=resume_text,
+            extracted_data=resume_data,
+            skills=resume_skills,
+            categories=resume_categories,
+            user_id=user_id,
+            file_path=resume_path
+        )
+
         # Handle JD Input (Flexible)
         jd_text = ""
+        jd_title = "Uploaded Job Description"
+        jd_company = "Unknown"
+        jd_filename = None
 
         # Case 1: JD uploaded as file
         if job_description_file:
@@ -70,6 +87,8 @@ async def analyze(
                 jd_text = extract_text_from_pdf(jd_path)
             elif jd_path.endswith(".docx"):
                 jd_text = extract_text_from_docx(jd_path)
+            
+            jd_filename = job_description_file.filename
 
         # Case 2: JD entered as raw text
         elif job_description_text:
@@ -84,6 +103,17 @@ async def analyze(
         # Parse JD
         jd_skills = normalize_with_onet([jd_text])
         jd_categories = categorize_skills(jd_skills)
+
+        # Store JD in MongoDB
+        jd_id = await StorageService.store_jd(
+            title=jd_title,
+            company=jd_company,
+            description_text=jd_text,
+            skills=jd_skills,
+            categories=jd_categories,
+            user_id=user_id,
+            file_path=os.path.join(UPLOAD_FOLDER, jd_filename) if jd_filename else None
+        )
 
         # Compute Scores
         s_score = calculate_weighted_skill_score(resume_skills, jd_skills)
@@ -145,7 +175,8 @@ async def analyze(
             classification["critical_missing"]
         )
 
-        return AnalysisResult(
+        # Prepare analysis result
+        analysis_result = AnalysisResult(
             resume_skills=resume_skills,
             jd_skills=jd_skills,
             matched_skills=matched_skills,
@@ -160,6 +191,29 @@ async def analyze(
             score_simulation=score_simulation,
         )
 
+        # Store analysis result in MongoDB
+        analysis_id = await StorageService.store_analysis_result(
+            resume_filename=resume.filename,
+            jd_title=jd_title,
+            resume_skills=resume_skills,
+            jd_skills=jd_skills,
+            matched_skills=matched_skills,
+            missing_skills=missing_skills,
+            critical_missing=classification["critical_missing"],
+            moderate_missing=classification["moderate_missing"],
+            optional_missing=classification["optional_missing"],
+            score_breakdown=breakdown,
+            final_readiness_score=final_score,
+            learning_plan=learning_output,
+            explanation=explanation_text,
+            score_simulation=score_simulation,
+            user_id=user_id,
+            resume_id=resume_id,
+            jd_id=jd_id
+        )
+
+        return analysis_result
+
     except HTTPException:
         raise
     except Exception as e:
@@ -170,8 +224,8 @@ async def analyze(
 
 
 @router.post("/upload", response_model=UploadResumeResponse)
-async def upload_resume(file: UploadFile = File(...)):
-    """Upload and extract resume data."""
+async def upload_resume(file: UploadFile = File(...), user_id: str = Form(None)):
+    """Upload and extract resume data, store in MongoDB."""
     try:
         file_path = os.path.join(UPLOAD_FOLDER, file.filename)
 
@@ -179,13 +233,173 @@ async def upload_resume(file: UploadFile = File(...)):
             shutil.copyfileobj(file.file, buffer)
 
         extracted_data = extract_resume_data(file_path)
+        
+        # Extract text and skills
+        resume_text = "\n".join(
+            extracted_data["sections"]["skills"] +
+            extracted_data["sections"]["projects"] +
+            extracted_data["sections"]["experience"]
+        )
+        resume_skills = extracted_data["cleaned_skills"]
+        resume_categories = extracted_data["onet_categorized_skills"]
+        
+        # Store in MongoDB
+        resume_id = await StorageService.store_resume(
+            filename=f"resume_{user_id}_{file.filename}" if user_id else file.filename,
+            original_filename=file.filename,
+            extracted_text=resume_text,
+            extracted_data=extracted_data,
+            skills=resume_skills,
+            categories=resume_categories,
+            user_id=user_id,
+            file_path=file_path
+        )
 
         return UploadResumeResponse(
             filename=file.filename,
-            extracted_data=extracted_data
+            extracted_data={
+                **extracted_data,
+                "resume_id": resume_id  # Return the MongoDB ID
+            }
         )
     except Exception as e:
         raise HTTPException(
             status_code=400,
             detail=f"Error uploading resume: {str(e)}"
+        )
+
+
+# ==================== DATA RETRIEVAL ENDPOINTS ====================
+
+@router.get("/resumes")
+async def get_user_resumes(user_id: str = None, limit: int = 20):
+    """Get all resumes for a user."""
+    try:
+        resumes = await StorageService.list_resumes(user_id=user_id, limit=limit)
+        # Convert ObjectId to string for JSON serialization
+        for resume in resumes:
+            resume["_id"] = str(resume["_id"])
+        return {"resumes": resumes}
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error retrieving resumes: {str(e)}"
+        )
+
+
+@router.get("/resumes/{resume_id}")
+async def get_resume_by_id(resume_id: str):
+    """Get a specific resume by ID."""
+    try:
+        resume = await StorageService.get_resume(resume_id)
+        if not resume:
+            raise HTTPException(status_code=404, detail="Resume not found")
+        resume["_id"] = str(resume["_id"])
+        return resume
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error retrieving resume: {str(e)}"
+        )
+
+
+@router.get("/jds")
+async def get_user_jds(user_id: str = None, limit: int = 20):
+    """Get all job descriptions for a user."""
+    try:
+        jds = await StorageService.list_jds(user_id=user_id, limit=limit)
+        # Convert ObjectId to string for JSON serialization
+        for jd in jds:
+            jd["_id"] = str(jd["_id"])
+        return {"jds": jds}
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error retrieving job descriptions: {str(e)}"
+        )
+
+
+@router.get("/jds/{jd_id}")
+async def get_jd_by_id(jd_id: str):
+    """Get a specific job description by ID."""
+    try:
+        jd = await StorageService.get_jd(jd_id)
+        if not jd:
+            raise HTTPException(status_code=404, detail="Job description not found")
+        jd["_id"] = str(jd["_id"])
+        return jd
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error retrieving job description: {str(e)}"
+        )
+
+
+@router.get("/analysis-results")
+async def get_user_analysis_results(user_id: str = None, limit: int = 20):
+    """Get all analysis results for a user."""
+    try:
+        results = await StorageService.list_analysis_results(user_id=user_id, limit=limit)
+        # Convert ObjectId to string for JSON serialization
+        for result in results:
+            result["_id"] = str(result["_id"])
+            if result.get("resume_id"):
+                result["resume_id"] = str(result["resume_id"])
+            if result.get("jd_id"):
+                result["jd_id"] = str(result["jd_id"])
+        return {"analysis_results": results}
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error retrieving analysis results: {str(e)}"
+        )
+
+
+@router.get("/analysis-results/{analysis_id}")
+async def get_analysis_result_by_id(analysis_id: str):
+    """Get a specific analysis result by ID."""
+    try:
+        result = await StorageService.get_analysis_result(analysis_id)
+        if not result:
+            raise HTTPException(status_code=404, detail="Analysis result not found")
+        result["_id"] = str(result["_id"])
+        if result.get("resume_id"):
+            result["resume_id"] = str(result["resume_id"])
+        if result.get("jd_id"):
+            result["jd_id"] = str(result["jd_id"])
+        return result
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error retrieving analysis result: {str(e)}"
+        )
+
+
+@router.delete("/resumes/{resume_id}")
+async def delete_resume_by_id(resume_id: str):
+    """Delete a resume by ID."""
+    try:
+        success = await StorageService.delete_resume(resume_id)
+        if not success:
+            raise HTTPException(status_code=404, detail="Resume not found")
+        return {"message": "Resume deleted successfully"}
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error deleting resume: {str(e)}"
+        )
+
+
+@router.delete("/analysis-results/{analysis_id}")
+async def delete_analysis_result_by_id(analysis_id: str):
+    """Delete an analysis result by ID."""
+    try:
+        success = await StorageService.delete_analysis_result(analysis_id)
+        if not success:
+            raise HTTPException(status_code=404, detail="Analysis result not found")
+        return {"message": "Analysis result deleted successfully"}
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error deleting analysis result: {str(e)}"
         )
